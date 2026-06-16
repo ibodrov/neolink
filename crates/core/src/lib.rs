@@ -10,21 +10,18 @@
 //!
 //! ```no_run
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
-//! use neolink_core::bc_protocol::{BcCamera, BcCameraOpt, DiscoveryMethods, ConnectionProtocol, Credentials};
+//! use neolink_core::bc_protocol::{BcCamera, BcCameraOpt, ConnectionProtocol, Credentials};
 //! let options = BcCameraOpt {
 //!     name: "CamName".to_string(),
 //!     channel_id: 0,
 //!     addrs: ["192.168.1.1".parse().unwrap()].to_vec(),
 //!     port: Some(9000),
-//!     uid: Some("CAMUID".to_string()),
-//!     protocol: ConnectionProtocol::TcpUdp,
-//!     discovery: DiscoveryMethods::Relay,
+//!     protocol: ConnectionProtocol::Tcp,
 //!     credentials: Credentials {
 //!         username: "username".to_string(),
 //!         password: Some("password".to_string()),
 //!     },
 //!     debug: false,
-//!     max_discovery_retries: 10,
 //! };
 //! let mut camera = BcCamera::new(&options).await.unwrap();
 //! # })
@@ -34,21 +31,18 @@
 //!
 //! ```no_run
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
-//! # use neolink_core::bc_protocol::{BcCamera, BcCameraOpt, DiscoveryMethods, ConnectionProtocol, Credentials};
+//! # use neolink_core::bc_protocol::{BcCamera, BcCameraOpt, ConnectionProtocol, Credentials};
 //! # let options = BcCameraOpt {
 //! #    name: "CamName".to_string(),
 //! #    channel_id: 0,
 //! #    addrs: ["192.168.1.1".parse().unwrap()].to_vec(),
 //! #    port: Some(9000),
-//! #    uid: Some("CAMUID".to_string()),
-//! #    protocol: ConnectionProtocol::TcpUdp,
-//! #    discovery: DiscoveryMethods::Relay,
+//! #    protocol: ConnectionProtocol::Tcp,
 //! #    credentials: Credentials {
 //! #        username: "username".to_string(),
 //! #        password: Some("password".to_string()),
 //! #    },
 //! #    debug: false,
-//! #    max_discovery_retries: 10,
 //! # };
 //! # let mut camera = BcCamera::new(&options).await.unwrap();
 //! camera.login().await;
@@ -63,8 +57,6 @@ pub mod bc;
 pub mod bc_protocol;
 /// Contains low level structures and formats for the media substream
 pub mod bcmedia;
-///  Contains low level structures and formats for the udpstream
-pub mod bcudp;
 
 /// This is the top level error structure of the library
 ///

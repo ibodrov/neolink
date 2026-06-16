@@ -73,7 +73,6 @@ pub struct BcCamera {
     connection: Arc<BcConnection>,
     logged_in: AtomicBool,
     message_num: AtomicU16,
-    // Certain commands such as logout require the username/pass in plain text.... why....???
     credentials: Credentials,
     abilities: RwLock<HashMap<String, ReadKind>>,
     #[allow(dead_code)]
@@ -89,17 +88,10 @@ pub struct BcCameraOpt {
     pub channel_id: u8,
     /// IPs of the camera
     pub addrs: Vec<IpAddr>,
-    /// The UID of the camera
-    pub uid: Option<String>,
-    /// Port to try optional. When not given all known BC ports will be tried
-    /// When given all known bc port AND the given port will be tried
+    /// Port to try optional. When not given port 9000 will be used.
     pub port: Option<u16>,
     /// Protocol decides if UDP/TCP are used for the camera
     pub protocol: ConnectionProtocol,
-    /// Discovery method to allow
-    pub discovery: DiscoveryMethods,
-    /// Maximum number of retries for discovery
-    pub max_discovery_retries: usize,
     /// Credentials for login
     pub credentials: Credentials,
     /// Toggle debug print of underlying data
@@ -123,195 +115,42 @@ pub enum PrintFormat {
 /// Type of connection to try
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum ConnectionProtocol {
-    /// TCP and UDP
-    #[default]
-    TcpUdp,
     /// TCP only
+    #[default]
     Tcp,
-    /// Udp only
-    Udp,
-}
-
-enum CameraLocation {
-    Tcp(SocketAddr),
-    Udp(DiscoveryResult),
 }
 
 impl BcCamera {
-    /// Try to connect to the camera via appropaite methods and return
-    /// the location that should be used
-    async fn find_camera(options: &BcCameraOpt) -> Result<CameraLocation> {
-        let discovery = Discovery::new().await?;
-        if let ConnectionProtocol::Tcp | ConnectionProtocol::TcpUdp = options.protocol {
-            let mut sockets = vec![];
-            match options.port {
-                Some(9000) | None => {
-                    for addr in options.addrs.iter() {
-                        sockets.push(SocketAddr::new(*addr, 9000));
-                    }
-                }
-                Some(n) => {
-                    for addr in options.addrs.iter() {
-                        sockets.push(SocketAddr::new(*addr, n));
-                        sockets.push(SocketAddr::new(*addr, 9000));
-                    }
+    async fn find_camera(options: &BcCameraOpt) -> Result<SocketAddr> {
+        let discovery = Discovery;
+        let mut sockets = vec![];
+        match options.port {
+            Some(9000) | None => {
+                for addr in options.addrs.iter() {
+                    sockets.push(SocketAddr::new(*addr, 9000));
                 }
             }
-            if !sockets.is_empty() {
-                info!("{}: Trying TCP discovery", options.name);
-                for socket in sockets.drain(..) {
-                    let channel_id: u8 = options.channel_id;
-                    if let Ok(addr) = discovery.check_tcp(socket, channel_id).await.map(|_| {
-                        info!("{}: TCP Discovery success at {:?}", options.name, &socket);
-                        socket
-                    }) {
-                        return Ok(CameraLocation::Tcp(addr));
-                    }
+            Some(n) => {
+                for addr in options.addrs.iter() {
+                    sockets.push(SocketAddr::new(*addr, n));
+                    sockets.push(SocketAddr::new(*addr, 9000));
                 }
             }
         }
-
-        if let (Some(uid), ConnectionProtocol::Udp | ConnectionProtocol::TcpUdp) =
-            (options.uid.as_ref(), options.protocol)
-        {
-            let mut sockets = vec![];
-            match options.port {
-                None | Some(2015) | Some(2018) => {
-                    for addr in options.addrs.iter() {
-                        sockets.push(SocketAddr::new(*addr, 2018));
-                        sockets.push(SocketAddr::new(*addr, 2015));
-                    }
-                }
-                Some(n) => {
-                    for addr in options.addrs.iter() {
-                        sockets.push(SocketAddr::new(*addr, n));
-                        sockets.push(SocketAddr::new(*addr, 2015));
-                        sockets.push(SocketAddr::new(*addr, 2018));
-                    }
+        if !sockets.is_empty() {
+            info!("{}: Trying TCP discovery", options.name);
+            for socket in sockets.drain(..) {
+                let channel_id: u8 = options.channel_id;
+                if let Ok(addr) = discovery.check_tcp(socket, channel_id).await.map(|_| {
+                    info!("{}: TCP Discovery success at {:?}", options.name, &socket);
+                    socket
+                }) {
+                    return Ok(addr);
                 }
             }
-            let (allow_local, allow_remote, allow_map, allow_relay) = match options.discovery {
-                DiscoveryMethods::None => (false, false, false, false),
-                DiscoveryMethods::Local => (true, false, false, false),
-                DiscoveryMethods::Remote => (true, true, false, false),
-                DiscoveryMethods::Map => (true, true, true, false),
-                DiscoveryMethods::Relay => (true, true, true, true),
-                DiscoveryMethods::Cellular => (false, false, true, true),
-                DiscoveryMethods::Debug => (false, false, true, false),
-            };
-
-            let res = tokio::select! {
-                Ok(v) = async {
-                    let uid_local = uid.clone();
-                    info!("{}: Trying local discovery", options.name);
-                    let result = discovery.local(&uid_local, Some(sockets)).await;
-                    match result {
-                        Ok(disc) => {
-                            info!(
-                                "{}: Local discovery success {} at {}",
-                                options.name,
-                                uid_local,
-                                disc.get_addr()
-                            );
-                            Ok(CameraLocation::Udp(disc))
-                        },
-                        Err(e) => Err(e)
-                    }
-                }, if allow_local => Ok(v),
-                Ok(v) = async {
-                    let mut discovery = Discovery::new().await?;
-                    let reg_result;
-                    // Registration is looped as it seems that reolink
-                    // only updates the registration lazily when someone attempts
-                    // to connect. The first few connects fails until the server data
-                    // is updated
-                    //
-                    // We loop infinitly and allow the caller to timeout at the
-                    // interval they desire
-                    let mut retry = 0;
-                    let max_retry: usize = options.max_discovery_retries;
-                    loop {
-                        tokio::task::yield_now().await;
-                        if let Ok(result) = discovery.get_registration(uid).await {
-                            reg_result = result;
-                            break;
-                        }
-                        if retry >= max_retry && max_retry > 0 {
-                            return Err(Error::DiscoveryTimeout);
-                        }
-                        log::info!("{}: Registration with reolink servers failed. Retrying: {}/{}", options.name, retry + 1, if max_retry > 0 {format!("{}", max_retry)} else {"infinite".to_string()});
-                        retry += 1;
-                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                        // New discovery to get new client IDs
-                        discovery = Discovery::new().await?;
-                    };
-                    tokio::select! {
-                        Ok(v) = async {
-                            let uid_remote = uid.clone();
-                            info!("{}: Trying remote discovery", options.name);
-                            let result = discovery
-                                .remote(&uid_remote, &reg_result)
-                                .await;
-                            match result {
-                                Ok(disc) => {
-                                    info!(
-                                        "{}: Remote discovery success {} at {}",
-                                        options.name,
-                                        uid_remote,
-                                        disc.get_addr()
-                                    );
-                                    Ok(CameraLocation::Udp(disc))
-                                },
-                                Err(e) => Err(e)
-                            }
-                        }, if allow_remote => Ok(v),
-                        Ok(v) = async {
-                            let uid_map = uid.clone();
-                            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-                            info!("{}: Trying map discovery", options.name);
-                            let result = discovery.map(&reg_result).await;
-                            match result {
-                                Ok(disc) => {
-                                    info!(
-                                        "{}: Map success {} at {}",
-                                        options.name,
-                                        uid_map,
-                                        disc.get_addr()
-                                    );
-                                    Ok(CameraLocation::Udp(disc))
-                                },
-                                Err(e) => Err(e),
-                            }
-                        }, if allow_map => Ok(v),
-                        Ok(v) = async {
-                            let uid_relay = uid.clone();
-                            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-                            info!("{}: Trying relay discovery", options.name);
-                            let result = discovery.relay(&reg_result).await;
-                            match result {
-                                Ok(disc) => {
-                                    info!(
-                                        "{}: Relay success {} at {}",
-                                        options.name,
-                                        uid_relay,
-                                        disc.get_addr()
-                                    );
-                                    Ok(CameraLocation::Udp(disc))
-                                },
-                                Err(e) => Err(e),
-                            }
-                        }, if allow_relay => Ok(v),
-                        else => Err(Error::DiscoveryTimeout),
-                    }
-                }, if allow_remote || allow_map || allow_relay => Ok(v),
-                else => Err(Error::DiscoveryTimeout),
-            }?;
-
-            return Ok(res);
         }
 
         info!("{}: Discovery failed", options.name);
-        // Nothing works
         Err(Error::CannotInitCamera)
     }
 
@@ -330,26 +169,12 @@ impl BcCamera {
         let username: String = options.credentials.username.clone();
         let passwd: Option<String> = options.credentials.password.clone();
 
+        let addr = BcCamera::find_camera(options).await?;
         let (sink, source): (BcConnSink, BcConnSource) = {
-            match BcCamera::find_camera(options).await? {
-                CameraLocation::Tcp(addr) => {
-                    let (x, r) = TcpSource::new(addr, &username, passwd.as_ref(), options.debug)
-                        .await?
-                        .split();
-                    (Box::new(x), Box::new(r))
-                }
-                CameraLocation::Udp(discovery) => {
-                    let (x, r) = UdpSource::new_from_discovery(
-                        discovery,
-                        &username,
-                        passwd.as_ref(),
-                        options.debug,
-                    )
-                    .await?
-                    .split();
-                    (Box::new(x), Box::new(r))
-                }
-            }
+            let (x, r) = TcpSource::new(addr, &username, passwd.as_ref(), options.debug)
+                .await?
+                .split();
+            (Box::new(x), Box::new(r))
         };
 
         let conn = BcConnection::new(sink, source).await?;

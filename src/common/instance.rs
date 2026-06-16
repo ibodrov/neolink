@@ -19,11 +19,8 @@ use super::{MdState, NeoCamCommand, NeoCamThreadState, Permit};
 use crate::{config::CameraConfig, AnyResult, Result};
 use neolink_core::bc_protocol::BcCamera;
 
-#[cfg(feature = "gstreamer")]
 mod gst;
 
-#[cfg(feature = "pushnoti")]
-mod pushnoti;
 
 /// This instance is the primary interface used throughout the app
 ///

@@ -1,12 +1,9 @@
-use crate::mqtt::Discoveries;
-#[cfg(feature = "gstreamer")]
 use neolink_core::bc_protocol::StreamKind;
-use neolink_core::bc_protocol::{DiscoveryMethods, PrintFormat};
+use neolink_core::bc_protocol::PrintFormat;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::clone::Clone;
-use std::collections::HashSet;
 use validator::Validate;
 use validator::ValidationError;
 
@@ -35,38 +32,12 @@ pub(crate) struct Config {
     #[serde(default = "default_certificate")]
     pub(crate) certificate: Option<String>,
 
-    #[serde(default = "Default::default")]
-    pub(crate) mqtt: Option<MqttServerConfig>,
-
-    #[validate(regex(
-        path = *RE_TLS_CLIENT_AUTH,
-        message = "Incorrect tls auth",
-        code = "tls_client_auth"
-    ))]
     #[serde(default = "default_tls_client_auth")]
     pub(crate) tls_client_auth: String,
 
     #[validate(nested)]
     #[serde(default)]
     pub(crate) users: Vec<UserConfig>,
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Validate, PartialEq, Eq)]
-#[validate(schema(function = "validate_mqtt_server", skip_on_field_errors = true))]
-pub(crate) struct MqttServerConfig {
-    #[serde(alias = "server")]
-    pub(crate) broker_addr: String,
-
-    pub(crate) port: u16,
-
-    #[serde(default, skip_serializing)]
-    pub(crate) credentials: Option<(String, String)>,
-
-    #[serde(default, skip_serializing)]
-    pub(crate) ca: Option<std::path::PathBuf>,
-
-    #[serde(default, skip_serializing)]
-    pub(crate) client_auth: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, Eq, PartialEq)]
@@ -101,7 +72,6 @@ pub(crate) enum StreamConfig {
 }
 
 impl StreamConfig {
-    #[cfg(feature = "gstreamer")]
     pub(crate) fn as_stream_kinds(&self) -> Vec<StreamKind> {
         match self {
             StreamConfig::All => {
@@ -134,9 +104,6 @@ pub(crate) struct CameraConfig {
     #[serde(rename = "address")]
     pub(crate) camera_addr: Option<String>,
 
-    #[serde(rename = "uid")]
-    pub(crate) camera_uid: Option<String>,
-
     pub(crate) username: String,
 
     #[serde(alias = "pass", skip_serializing, default)]
@@ -152,15 +119,8 @@ pub(crate) struct CameraConfig {
     pub(crate) channel_id: u8,
 
     #[validate(nested)]
-    #[serde(default = "default_mqtt")]
-    pub(crate) mqtt: MqttConfig,
-
-    #[validate(nested)]
     #[serde(default = "default_pause")]
     pub(crate) pause: PauseConfig,
-
-    #[serde(default = "default_discovery")]
-    pub(crate) discovery: DiscoveryMethods,
 
     #[serde(default = "default_maxenc")]
     #[validate(regex(
@@ -206,16 +166,6 @@ pub(crate) struct CameraConfig {
     #[serde(default = "default_splash", alias = "pattern")]
     pub(crate) splash_pattern: SplashPattern,
 
-    #[serde(
-        default = "default_max_discovery_retries",
-        alias = "retries",
-        alias = "max_retries"
-    )]
-    pub(crate) max_discovery_retries: usize,
-
-    #[serde(default = "default_true", alias = "push", alias = "push_noti")]
-    pub(crate) push_notifications: bool,
-
     #[serde(default = "default_false", alias = "idle", alias = "idle_disc")]
     pub(crate) idle_disconnect: bool,
 }
@@ -228,102 +178,6 @@ pub(crate) struct UserConfig {
 
     #[serde(alias = "password", skip_serializing, default)]
     pub(crate) pass: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Validate, PartialEq, Eq)]
-pub(crate) struct MqttConfig {
-    #[serde(default = "default_true")]
-    pub(crate) enable_motion: bool,
-    #[serde(default = "default_true")]
-    pub(crate) enable_light: bool,
-    #[serde(default = "default_true")]
-    pub(crate) enable_battery: bool,
-    /// Update time in ms
-    #[serde(default = "default_2000")]
-    #[validate(range(
-        min = 500,
-        message = "Update ms should be > 500",
-        code = "battery_update"
-    ))]
-    pub(crate) battery_update: u64,
-    #[serde(default = "default_true")]
-    pub(crate) enable_preview: bool,
-    /// Update time in ms
-    #[validate(range(
-        min = 500,
-        message = "Update ms should be > 500",
-        code = "preview_update"
-    ))]
-    #[serde(default = "default_2000")]
-    pub(crate) preview_update: u64,
-
-    /// Enable the flood light tasks status
-    /// Will not do anything if no floodlight
-    /// is detected
-    #[serde(default = "default_true")]
-    pub(crate) enable_floodlight: bool,
-    /// Update time in ms
-    #[validate(range(
-        min = 500,
-        message = "Update ms should be > 500",
-        code = "floodlight_update"
-    ))]
-    #[serde(default = "default_2000")]
-    pub(crate) floodlight_update: u64,
-
-    #[serde(default)]
-    pub(crate) discovery: Option<MqttDiscoveryConfig>,
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Validate, PartialEq, Eq)]
-pub(crate) struct MqttDiscoveryConfig {
-    pub(crate) topic: String,
-
-    pub(crate) features: HashSet<Discoveries>,
-}
-
-fn validate_mqtt_server(config: &MqttServerConfig) -> Result<(), ValidationError> {
-    if config.ca.is_some() && config.client_auth.is_some() {
-        Err(ValidationError::new(
-            "Cannot have both ca and client_auth set",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_false() -> bool {
-    false
-}
-
-fn default_mqtt() -> MqttConfig {
-    MqttConfig {
-        enable_motion: true,
-        enable_light: true,
-        enable_battery: true,
-        battery_update: 2000,
-        enable_preview: true,
-        preview_update: 2000,
-        enable_floodlight: true,
-        floodlight_update: 2000,
-        discovery: Default::default(),
-    }
-}
-
-fn default_print() -> PrintFormat {
-    PrintFormat::None
-}
-
-fn default_discovery() -> DiscoveryMethods {
-    DiscoveryMethods::Relay
-}
-
-fn default_maxenc() -> String {
-    "Aes".to_string()
 }
 
 #[derive(Debug, Deserialize, Serialize, Validate, Clone, PartialEq)]
@@ -437,6 +291,22 @@ impl std::fmt::Display for SplashPattern {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_false() -> bool {
+    false
+}
+
+fn default_print() -> PrintFormat {
+    PrintFormat::None
+}
+
+fn default_maxenc() -> String {
+    "Aes".to_string()
+}
+
 fn default_bind_addr() -> String {
     "0.0.0.0".to_string()
 }
@@ -502,14 +372,6 @@ fn default_buffer_duration() -> u64 {
     3000
 }
 
-fn default_max_discovery_retries() -> usize {
-    10
-}
-
-fn default_2000() -> u64 {
-    2000
-}
-
 fn default_splash() -> SplashPattern {
     SplashPattern::Snow
 }
@@ -526,10 +388,9 @@ fn validate_username(name: &str) -> Result<(), ValidationError> {
 }
 
 fn validate_camera_config(camera_config: &CameraConfig) -> Result<(), ValidationError> {
-    match (&camera_config.camera_addr, &camera_config.camera_uid) {
-        (None, None) => Err(ValidationError::new(
-            "Either camera address or uid must be given",
-        )),
-        _ => Ok(()),
+    if camera_config.camera_addr.is_none() {
+        Err(ValidationError::new("Camera address must be given"))
+    } else {
+        Ok(())
     }
 }
